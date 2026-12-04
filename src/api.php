@@ -179,12 +179,23 @@ function handlePostRequests($path)
         $password = (string) ($_POST['password'] ?? '');
         $remember = isset($_POST['remember']);
 
+        $wait = loginRetryAfter($email);
+        if ($wait > 0) {
+            $GLOBALS['simpeda_login_error'] = 'Too many failed attempts. Try again in ' . max((int) ceil($wait / 60), 1) . ' minute(s).';
+            header('Retry-After: ' . $wait);
+            http_response_code(429);
+            web_router('login');
+            return;
+        }
+
         $token = Auth::authenticateUser($email, $password);
         if ($token && Auth::setAuthCookie($token, $remember)) {
+            clearLoginFailures($email);
             session_regenerate_id(true);
             unset($_SESSION['csrf']);
             redirect('/dashboard');
         }
+        recordLoginFailure($email);
         $GLOBALS['simpeda_login_error'] = 'Invalid email or password.';
         http_response_code(401);
         web_router('login');

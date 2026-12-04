@@ -147,4 +147,115 @@ function isUserAuthenticated()
     return false;
 }
 
+
+// --- login rate limit -------------------------------------------------------------------------
+// Failed logins are counted per client address (SIMPEDA_LOGIN_MAX, default 5) and per account
+// (four times that, so one account cannot be brute-forced from many addresses but an attacker
+// cannot lock the admin out with a handful of tries). Counters live in a 0600 file inside the
+// PocketBase folder, keyed by hashes. REMOTE_ADDR is used as is: behind a reverse proxy, configure
+// PHP-FPM/nginx to pass the real client address as REMOTE_ADDR (for example with realip).
+
+function loginMaxFailures()
+{
+    $value = getenv('SIMPEDA_LOGIN_MAX');
+    return $value !== false && ctype_digit($value) ? min(max((int) $value, 1), 1000) : 5;
+}
+
+function loginWindowSeconds()
+{
+    $value = getenv('SIMPEDA_LOGIN_WINDOW');
+    return $value !== false && ctype_digit($value) ? min(max((int) $value, 10), 86400) : 900;
+}
+
+function loginAttemptsFile()
+{
+    return pocketbasePath() . '/login_attempts.json';
+}
+
+// [key => limit] for the current client and the account being tried.
+function loginLimits($email)
+{
+    $max = loginMaxFailures();
+    return [
+        'ip:' . hash('sha256', (string) ($_SERVER['REMOTE_ADDR'] ?? '')) => $max,
+        'acct:' . hash('sha256', strtolower(trim((string) $email))) => $max * 4,
+    ];
+}
+
+// Reads and rewrites the attempts file under an exclusive lock; $fn receives and returns the data.
+function withLoginAttempts(callable $fn, $now)
+{
+    $file = loginAttemptsFile();
+    $old = umask(0177);
+    $handle = @fopen($file, 'c+');
+    umask($old);
+    if (!$handle) {
+        return $fn([]);
+    }
+    flock($handle, LOCK_EX);
+    $data = json_decode((string) stream_get_contents($handle), true);
+    $data = is_array($data) ? $data : [];
+    $cutoff = $now - loginWindowSeconds();
+    foreach ($data as $key => $times) {
+        $data[$key] = array_values(array_filter((array) $times, fn($t) => $t > $cutoff));
+        if (!$data[$key]) {
+            unset($data[$key]);
+        }
+    }
+    $result = $fn($data);
+    if (count($result) > 5000) {
+        $result = array_slice($result, -5000, null, true);
+    }
+    ftruncate($handle, 0);
+    rewind($handle);
+    fwrite($handle, json_encode($result));
+    fflush($handle);
+    flock($handle, LOCK_UN);
+    fclose($handle);
+    @chmod($file, 0600);
+    return $result;
+}
+
+// Seconds until the client may try again, or 0 when it may try now.
+function loginRetryAfter($email, $now = null)
+{
+    $now = $now ?? time();
+    $wait = 0;
+    $window = loginWindowSeconds();
+    $data = withLoginAttempts(fn($d) => $d, $now);
+    foreach (loginLimits($email) as $key => $limit) {
+        $times = $data[$key] ?? [];
+        if (count($times) >= $limit) {
+            // Free again when the failure that put it over the limit leaves the window.
+            $blocking = $times[count($times) - $limit];
+            $wait = max($wait, $blocking + $window - $now);
+        }
+    }
+    return max($wait, 0);
+}
+
+function recordLoginFailure($email, $now = null)
+{
+    $now = $now ?? time();
+    withLoginAttempts(function ($data) use ($email, $now) {
+        foreach (array_keys(loginLimits($email)) as $key) {
+            $data[$key][] = $now;
+        }
+        return $data;
+    }, $now);
+}
+
+// After a successful login the account's counter starts over (the address counter keeps decaying).
+function clearLoginFailures($email)
+{
+    withLoginAttempts(function ($data) use ($email) {
+        foreach (array_keys(loginLimits($email)) as $key) {
+            if (strpos($key, 'acct:') === 0) {
+                unset($data[$key]);
+            }
+        }
+        return $data;
+    }, time());
+}
+
 ?>

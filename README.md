@@ -158,6 +158,8 @@ Set as environment variables.
 | `SIMPEDA_PB_PORT` | `8090` | Port PocketBase listens on (127.0.0.1). Change it if 8090 is taken |
 | `SIMPEDA_POCKETBASE_URL` | `http://127.0.0.1:<port>` | PocketBase address, if it runs elsewhere |
 | `SIMPEDA_STATUS_CACHE_TTL` | `10` | Seconds the public status page is cached (0 turns it off) |
+| `SIMPEDA_LOGIN_MAX` | `5` | Failed logins per client address before it is blocked (per account: 4x) |
+| `SIMPEDA_LOGIN_WINDOW` | `900` | Seconds a failed login counts, and the block lasts |
 | `SIMPEDA_VERIFY_INTERVAL` | `300` | Seconds a login is trusted before PocketBase re-checks it |
 | `SIMPEDA_AGENT_TOKEN` | – | Agent token, instead of `--token` |
 | `SIMPEDA_URL` | – | Dashboard address for the agent, instead of `--url` |
@@ -191,7 +193,7 @@ Set as environment variables.
 
 ## Security
 
-Admin login is checked against PocketBase. Forms and API writes need a CSRF token. A strict Content-Security-Policy is sent. Agent tokens are stored as SHA-256 hashes. Use HTTPS so agent tokens are never sent in clear text.
+Admin login is checked against PocketBase. Failed logins are rate limited (5 per address and 15 minutes by default; behind a reverse proxy pass the real client address as `REMOTE_ADDR`). Forms and API writes need a CSRF token. A strict Content-Security-Policy is sent. Agent tokens are stored as SHA-256 hashes. Use HTTPS so agent tokens are never sent in clear text.
 
 ## Development
 

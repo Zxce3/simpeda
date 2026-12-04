@@ -88,5 +88,16 @@ csrf=$(curl -s -b "$jar" "$app/dashboard" | sed -n 's/.*name="csrf" value="\([^"
 check "logout redirects to login" 302 "$(code -b "$jar" -c "$jar" -d "csrf=$csrf" "$app/?logout")"
 check "api is closed after logout" 401 "$(code -b "$jar" "$app/api/session")"
 
+# --- failed logins are rate limited (keep this last: it blocks this address for the rest of the window)
+limited_at=0
+for i in 1 2 3 4 5 6 7 8; do
+  c=$(login "$work/rl$i" admin@example.com "wrong-$i")
+  [ "$c" = 429 ] && { limited_at=$i; break; }
+done
+check "repeated failed logins are rate limited (within 6 attempts)" yes "$([ "$limited_at" -ge 1 ] && [ "$limited_at" -le 5 ] && echo yes || echo no)"
+check "the right password is refused while limited" 429 "$(login "$work/rlok" admin@example.com "$password")"
+check "the limit message is shown" yes "$(grep -qi 'too many' "$work/login.out" && echo yes || echo no)"
+check "Retry-After is sent" yes "$(curl -s -D - -o /dev/null -b "$work/rlok" -c "$work/rlok" --data-urlencode "csrf=$(csrf_for "$work/rlok")" --data-urlencode "email=admin@example.com" --data-urlencode "password=x" "$app/login" | tr -d '\r' | grep -qi '^Retry-After: [0-9]' && echo yes || echo no)"
+
 [ $fail -eq 0 ] && echo "smoke tests passed" || { echo "smoke tests FAILED"; tail -20 "$work/app.log"; }
 exit $fail
