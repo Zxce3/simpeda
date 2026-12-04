@@ -145,6 +145,11 @@ class PocketBaseClient
         curl_close($ch);
     }
 
+    public function token()
+    {
+        return $this->token;
+    }
+
     public function authWithPassword($email, $password)
     {
         $response = $this->post('/api/collections/_superusers/auth-with-password', [

@@ -11,26 +11,69 @@ class Store
         self::$client = null;
     }
 
+    private static function tokenFile()
+    {
+        return pocketbasePath() . '/service.token';
+    }
+
+    // The cached service token, or null when it is missing, damaged or about to expire.
+    private static function cachedToken()
+    {
+        $data = @json_decode((string) @file_get_contents(self::tokenFile()), true);
+        if (!is_array($data) || !is_string($data['token'] ?? null) || (int) ($data['exp'] ?? 0) < time() + 30) {
+            return null;
+        }
+        return $data['token'];
+    }
+
+    // Writes the token to a 0600 file next to the database (atomically, so readers never see half of it).
+    private static function saveToken($token)
+    {
+        $parts = explode('.', (string) $token);
+        $payload = json_decode((string) base64_decode(strtr($parts[1] ?? '', '-_', '+/')), true);
+        $exp = (int) ($payload['exp'] ?? 0);
+        if ($exp === 0) {
+            return;
+        }
+        $file = self::tokenFile();
+        $tmp = $file . '.' . bin2hex(random_bytes(4)) . '.tmp';
+        $old = umask(0177);
+        $ok = @file_put_contents($tmp, json_encode(['token' => $token, 'exp' => $exp]));
+        umask($old);
+        if ($ok === false || !@rename($tmp, $file)) {
+            @unlink($tmp);
+            return;
+        }
+        @chmod($file, 0600);
+    }
+
     private static function client()
     {
         if (self::$client === null) {
+            $token = self::cachedToken();
+            if ($token !== null) {
+                self::$client = new PocketBaseClient(Auth::pocketbaseUrl(), $token);
+                return self::$client;
+            }
             $creds = readServiceCredentials();
             if (!$creds) {
                 throw new RuntimeException('Service account missing. Run: php index.php migrate');
             }
             $client = new PocketBaseClient(Auth::pocketbaseUrl());
             $client->authWithPassword($creds['email'], $creds['password']);
+            self::saveToken($client->token());
             self::$client = $client;
         }
         return self::$client;
     }
 
-    // Runs $fn($client), re-authenticating once if the service token expired.
+    // Runs $fn($client). Signs in again only when PocketBase answers 401 (token revoked or expired).
     private static function call(callable $fn)
     {
         $result = $fn(self::client());
         if (self::$client->lastStatus === 401) {
             self::$client = null;
+            @unlink(self::tokenFile());
             $result = $fn(self::client());
         }
         $status = self::$client->lastStatus;
