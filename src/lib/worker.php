@@ -197,23 +197,56 @@ function sendNotification($title, $text)
     return false;
 }
 
-function raiseAlert($kind, $subject, $message)
+// Open alerts, loaded once per pass: ['ref' => "kind\0ref" => event, 'legacy' => "kind\0subject" => event].
+// Events opened before the `ref` field existed sit in 'legacy' and are adopted by name once, so an
+// upgrade neither duplicates nor orphans them.
+function loadOpenAlerts()
 {
-    $open = Store::find('alert_events', 'kind=' . Store::quote($kind) . ' && subject=' . Store::quote($subject) . ' && resolved=false');
-    if ($open) {
+    $open = ['ref' => [], 'legacy' => []];
+    foreach (Store::all('alert_events', 'resolved=false') as $event) {
+        if (($event['ref'] ?? '') !== '') {
+            $open['ref'][$event['kind'] . "\0" . $event['ref']] = $event;
+        } else {
+            $open['legacy'][$event['kind'] . "\0" . $event['subject']] = $event;
+        }
+    }
+    return $open;
+}
+
+function findOpenAlert(array &$open, $kind, $ref, $subject)
+{
+    if (isset($open['ref']["$kind\0$ref"])) {
+        return $open['ref']["$kind\0$ref"];
+    }
+    if (isset($open['legacy']["$kind\0$subject"])) {
+        $event = $open['legacy']["$kind\0$subject"];
+        unset($open['legacy']["$kind\0$subject"]);
+        Store::update('alert_events', $event['id'], ['ref' => $ref]);
+        return $open['ref']["$kind\0$ref"] = ['ref' => $ref] + $event;
+    }
+    return null;
+}
+
+// $ref is the record id (server, monitor, or "serverid:metric"), so renames and duplicate names
+// cannot mix alerts up. $subject is only the label shown to people.
+function raiseAlert(array &$open, $kind, $ref, $subject, $message)
+{
+    if (findOpenAlert($open, $kind, $ref, $subject)) {
         return;
     }
-    Store::create('alert_events', ['kind' => $kind, 'subject' => $subject, 'message' => $message, 'ts' => time(), 'resolved' => false]);
+    $event = Store::create('alert_events', ['kind' => $kind, 'ref' => $ref, 'subject' => $subject, 'message' => $message, 'ts' => time(), 'resolved' => false]);
+    $open['ref']["$kind\0$ref"] = $event;
     sendNotification("[ALERT] $subject", $message);
 }
 
-function resolveAlert($kind, $subject, $message)
+function resolveAlert(array &$open, $kind, $ref, $subject, $message)
 {
-    $open = Store::find('alert_events', 'kind=' . Store::quote($kind) . ' && subject=' . Store::quote($subject) . ' && resolved=false');
-    if (!$open) {
+    $event = findOpenAlert($open, $kind, $ref, $subject);
+    if (!$event) {
         return;
     }
-    Store::update('alert_events', $open['id'], ['resolved' => true]);
+    Store::update('alert_events', $event['id'], ['resolved' => true]);
+    unset($open['ref']["$kind\0$ref"]);
     sendNotification("[OK] $subject", $message);
 }
 
@@ -222,6 +255,7 @@ function evaluateAlerts(array &$breach)
 {
     $cfg = alertSettings();
     $now = time();
+    $open = loadOpenAlerts();
 
     foreach (Store::list('servers') as $server) {
         $name = $server['name'];
@@ -230,10 +264,10 @@ function evaluateAlerts(array &$breach)
             continue; // never reported yet
         }
         if ($now - $seen > $cfg['offline_after']) {
-            raiseAlert('offline', $name, "$name has not reported for " . ($now - $seen) . 's');
+            raiseAlert($open, 'offline', $server['id'], $name, "$name has not reported for " . ($now - $seen) . 's');
             continue;
         }
-        resolveAlert('offline', $name, "$name is reporting again");
+        resolveAlert($open, 'offline', $server['id'], $name, "$name is reporting again");
 
         $live = is_array($server['live']) ? $server['live'] : [];
         foreach (['cpu' => 'CPU', 'mem' => 'Memory', 'disk' => 'Disk'] as $key => $label) {
@@ -245,20 +279,20 @@ function evaluateAlerts(array &$breach)
                 $breach[$slot] = $breach[$slot] ?? $now;
                 $needed = $key === 'disk' ? 0 : (int) $cfg['sustain'];
                 if ($now - $breach[$slot] >= $needed) {
-                    raiseAlert($key, $subject, sprintf('%s is at %.1f%% (limit %d%%)', $subject, $value, $limit));
+                    raiseAlert($open, $key, $slot, $subject, sprintf('%s is at %.1f%% (limit %d%%)', $subject, $value, $limit));
                 }
             } else {
                 unset($breach[$slot]);
-                resolveAlert($key, $subject, "$subject is back to normal ({$value}%)");
+                resolveAlert($open, $key, $slot, $subject, "$subject is back to normal ({$value}%)");
             }
         }
     }
 
     foreach (Store::list('monitors', ['filter' => 'enabled=true']) as $monitor) {
         if ((int) $monitor['fail_streak'] >= max((int) $cfg['monitor_fails'], 1)) {
-            raiseAlert('monitor', $monitor['name'], "Monitor {$monitor['name']} ({$monitor['target']}) is down");
+            raiseAlert($open, 'monitor', $monitor['id'], $monitor['name'], "Monitor {$monitor['name']} ({$monitor['target']}) is down");
         } elseif ((int) $monitor['last_run'] > 0 && (int) $monitor['fail_streak'] === 0) {
-            resolveAlert('monitor', $monitor['name'], "Monitor {$monitor['name']} is up again");
+            resolveAlert($open, 'monitor', $monitor['id'], $monitor['name'], "Monitor {$monitor['name']} is up again");
         }
     }
 }

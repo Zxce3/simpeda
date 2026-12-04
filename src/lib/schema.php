@@ -50,8 +50,8 @@ function schemaDefinition()
             'indexes' => ['CREATE INDEX idx_results_monitor_ts ON monitor_results (monitor, ts)', 'CREATE INDEX idx_results_ts ON monitor_results (ts)'],
         ],
         'alert_events' => [
-            'fields' => [$text('kind', true), $text('subject'), $text('message'), $num('ts'), $bool('resolved')],
-            'indexes' => ['CREATE INDEX idx_alerts_ts ON alert_events (ts)'],
+            'fields' => [$text('kind', true), $text('ref'), $text('subject'), $text('message'), $num('ts'), $bool('resolved')],
+            'indexes' => ['CREATE INDEX idx_alerts_ts ON alert_events (ts)', 'CREATE INDEX idx_alerts_ref ON alert_events (kind, ref)'],
         ],
         'settings' => [
             'fields' => [$text('key', true), $json('value')],
