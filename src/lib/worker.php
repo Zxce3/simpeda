@@ -210,20 +210,28 @@ function evaluateAlerts(array &$breach)
 
 // --- housekeeping -----------------------------------------------------------------------
 
-function pruneOldData()
+// Deletes expired rows in batches of $batch until none are left. Returns false when it stopped at
+// the time budget, so the caller can continue soon instead of waiting for the next hourly run.
+function pruneOldData($batch = 500, $budgetSeconds = 30)
 {
     $cutoff = time() - retentionDays() * 86400;
-    $deleted = 0;
+    $stopAt = microtime(true) + $budgetSeconds;
     foreach (['metrics', 'monitor_results', 'alert_events'] as $collection) {
         $filter = 'ts<' . $cutoff . ($collection === 'alert_events' ? ' && resolved=true' : '');
-        foreach (Store::list($collection, ['filter' => $filter, 'perPage' => 500, 'fields' => 'id']) as $row) {
-            Store::delete($collection, $row['id']);
-            if (++$deleted >= 3000) {
-                return $deleted; // continue on the next run
+        while (true) {
+            $rows = Store::list($collection, ['filter' => $filter, 'perPage' => $batch, 'fields' => 'id']);
+            foreach ($rows as $row) {
+                Store::delete($collection, $row['id']);
+            }
+            if (count($rows) < $batch) {
+                break;
+            }
+            if (microtime(true) >= $stopAt) {
+                return false;
             }
         }
     }
-    return $deleted;
+    return true;
 }
 
 // php index.php worker
@@ -245,8 +253,7 @@ function runWorker()
                 evaluateAlerts($breach);
                 $lastAlerts = $now;
             }
-            if ($now - $lastPrune >= 3600) {
-                pruneOldData();
+            if ($now - $lastPrune >= 3600 && pruneOldData()) {
                 $lastPrune = $now;
             }
         } catch (Throwable $e) {
