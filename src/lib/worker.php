@@ -102,18 +102,73 @@ function runMonitorCheck(array $monitor)
     return $result;
 }
 
+// Runs checks side by side: each one is a child process (`php index.php check-monitor`), at most
+// $limit at a time, so one slow or unreachable target cannot hold up the others.
+// Returns results keyed by monitor id.
+function runChecksConcurrently(array $monitors, $limit = 10)
+{
+    $results = [];
+    $queue = array_values($monitors);
+    $running = [];
+    while ($queue || $running) {
+        while ($queue && count($running) < $limit) {
+            $monitor = array_shift($queue);
+            $proc = @proc_open([PHP_BINARY, __FILE__, 'check-monitor'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+            if (!is_resource($proc)) {
+                $results[$monitor['id']] = runMonitorCheck($monitor); // no child processes available
+                continue;
+            }
+            fwrite($pipes[0], json_encode($monitor));
+            fclose($pipes[0]);
+            stream_set_blocking($pipes[1], false);
+            $timeout = min(max((int) ($monitor['timeout'] ?? 10), 1), 60);
+            $running[$monitor['id']] = ['proc' => $proc, 'out' => $pipes[1], 'buf' => '', 'deadline' => microtime(true) + $timeout + 10];
+        }
+        $streams = array_column($running, 'out');
+        $write = $except = [];
+        if ($streams && stream_select($streams, $write, $except, 1) > 0) {
+            foreach ($running as $id => &$job) {
+                if (in_array($job['out'], $streams, true)) {
+                    $job['buf'] .= (string) fread($job['out'], 65536);
+                }
+            }
+            unset($job);
+        }
+        foreach ($running as $id => $job) {
+            $timedOut = microtime(true) > $job['deadline'];
+            if (!feof($job['out']) && !$timedOut) {
+                continue;
+            }
+            if ($timedOut) {
+                proc_terminate($job['proc']);
+            }
+            fclose($job['out']);
+            proc_close($job['proc']);
+            $decoded = json_decode($job['buf'], true);
+            $results[$id] = is_array($decoded) && isset($decoded['ok'])
+                ? $decoded + ['latency' => 0, 'status' => 0, 'error' => '']
+                : ['ok' => false, 'latency' => 0, 'status' => 0, 'error' => $timedOut ? 'Check timed out' : 'Check failed'];
+            unset($running[$id]);
+        }
+    }
+    return $results;
+}
+
 function runDueMonitors()
 {
     $now = time();
+    $due = [];
     foreach (Store::list('monitors', ['filter' => 'enabled=true']) as $monitor) {
-        $interval = max((int) $monitor['interval'], 10);
-        if ($now - (int) $monitor['last_run'] < $interval) {
-            continue;
+        if ($now - (int) $monitor['last_run'] >= max((int) $monitor['interval'], 10)) {
+            $due[] = $monitor;
         }
-        $result = runMonitorCheck($monitor);
+    }
+    $results = runChecksConcurrently($due);
+    foreach ($due as $monitor) {
+        $result = $results[$monitor['id']];
         Store::create('monitor_results', [
             'monitor' => $monitor['id'], 'ts' => $now, 'ok' => $result['ok'],
-            'latency' => $result['latency'], 'status' => $result['status'], 'error' => mb_substr($result['error'], 0, 200),
+            'latency' => $result['latency'], 'status' => $result['status'], 'error' => mb_substr((string) $result['error'], 0, 200),
         ]);
         Store::update('monitors', $monitor['id'], [
             'last_run' => $now, 'last_ok' => $result['ok'] ? 1 : 0, 'last_latency' => $result['latency'],

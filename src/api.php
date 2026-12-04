@@ -466,6 +466,14 @@ function runCli(array $argv)
             case 'agent':
                 return runAgent($args);
 
+            case 'check-monitor': // internal: the worker runs each check in its own process
+                $monitor = json_decode((string) stream_get_contents(STDIN), true);
+                if (!is_array($monitor) || !isset($monitor['type'], $monitor['target'])) {
+                    return 1;
+                }
+                echo json_encode(runMonitorCheck($monitor));
+                return 0;
+
             case 'help':
                 echo cliUsage();
                 return 0;
