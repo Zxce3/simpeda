@@ -12,16 +12,6 @@ class PocketBaseClient
         $this->token = $token;
     }
 
-    public function createCollection($data)
-    {
-        return $this->post('/api/collections', $data);
-    }
-
-    public function updateCollection($collectionIdOrName, $data)
-    {
-        return $this->patch("/api/collections/$collectionIdOrName", $data);
-    }
-
     private function request($method, $endpoint, $data = null)
     {
         $url = $this->baseUrl . $endpoint;
@@ -68,11 +58,6 @@ class PocketBaseClient
         return $this->request('POST', $endpoint, $data);
     }
 
-    public function put($endpoint, $data)
-    {
-        return $this->request('PUT', $endpoint, $data);
-    }
-
     public function patch($endpoint, $data)
     {
         return $this->request('PATCH', $endpoint, $data);
@@ -81,11 +66,6 @@ class PocketBaseClient
     public function delete($endpoint)
     {
         return $this->request('DELETE', $endpoint);
-    }
-
-    public function getRecords($collection)
-    {
-        return $this->listRecords($collection);
     }
 
     // $params: filter, sort, page, perPage, fields, skipTotal (see the PocketBase records API).
@@ -108,41 +88,6 @@ class PocketBaseClient
     public function deleteRecord($collection, $id)
     {
         return $this->delete("/api/collections/$collection/records/$id");
-    }
-
-    public function subscribeToRealtime($collection, callable $callback, $recordId = null)
-    {
-        $url = $this->baseUrl . '/api/realtime';
-        if ($recordId) {
-            $url .= "/collections/$collection/records/$recordId";
-        } else {
-            $url .= "/collections/$collection";
-        }
-
-        $headers = [];
-        if ($this->token) {
-            $headers[] = 'Authorization: Bearer ' . $this->token;
-        }
-
-        $ch = curl_init($url);
-        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
-        curl_setopt($ch, CURLOPT_WRITEFUNCTION, function ($ch, $data) use ($callback) {
-            $lines = explode("\n", trim($data));
-            foreach ($lines as $line) {
-                if (strpos($line, 'data: ') === 0) {
-                    $json = substr($line, 6);
-                    $event = json_decode($json, true);
-                    $callback($event);
-                }
-            }
-            return strlen($data);
-        });
-
-        curl_exec($ch);
-        if (curl_errno($ch)) {
-            throw new Exception('SSE Request Error: ' . curl_error($ch));
-        }
-        curl_close($ch);
     }
 
     public function token()

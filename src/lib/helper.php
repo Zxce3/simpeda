@@ -1,13 +1,4 @@
 <?php
-function load_page(string $__page)
-{
-    ob_start();
-    web_router($__page);
-    $__out = ob_get_clean();
-    $opt = [];
-    load_body($__out, $opt);
-}
-
 function web_router(string $uri): bool
 {
     $uri = trim($uri, "/");

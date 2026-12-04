@@ -67,7 +67,7 @@ fields=$(curl -s -H "Authorization: Bearer $token" "$pb/api/collections/metrics"
 check "metrics collection has its schema fields" yes "$([ "${fields:-0}" -ge 15 ] && echo yes || echo no)"
 
 check "web reinstall is refused" 403 "$(code -d "email=evil@example.com&password=whatever123" "$app/install")"
-check "api without auth is rejected" 401 "$(code "$app/?api=1")"
+check "api without auth is rejected" 401 "$(code "$app/api/session")"
 check "dashboard without auth redirects" 302 "$(code "$app/?dashboard")"
 
 jar="$work/jar"
@@ -76,11 +76,12 @@ check "login with the real password succeeds" 302 "$(code -b "$jar" -c "$jar" --
 csrf=$(curl -s -c "$work/bad" -b "$work/bad" "$app/login" | sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -1)
 check "wrong password is rejected" 401 "$(code -b "$work/bad" -c "$work/bad" --data-urlencode "csrf=$csrf" --data-urlencode "email=$email" --data-urlencode "password=wrongpass1" "$app/login")"
 
-api=$(curl -s -b "$jar" "$app/?api=1")
-check "api returns system info when logged in" yes "$(printf '%s' "$api" | json 'isset($j["cpu"], $j["memory"], $j["processes"]) ? "yes" : "no"')"
+api=$(curl -s -b "$jar" "$app/api/session")
+check "api session works when logged in" yes "$(printf '%s' "$api" | json 'isset($j["csrf"]) ? "yes" : "no"')"
+check "the removed ?api endpoint serves no system info" yes "$(curl -s -b "$jar" "$app/?api=1" | grep -q '"processes"' && echo no || echo yes)"
 check "dashboard renders when logged in" 200 "$(code -b "$jar" "$app/dashboard")"
 check "dashboard redirects when logged out" 302 "$(code "$app/dashboard")"
-check "forged cookie is rejected" 401 "$(code -H 'Cookie: auth_token=a.eyJleHAiOjk5OTk5OTk5OTl9.b' "$app/?api=1")"
+check "forged cookie is rejected" 401 "$(code -H 'Cookie: auth_token=a.eyJleHAiOjk5OTk5OTk5OTl9.b' "$app/api/session")"
 
 # PocketBase is stopped: anonymous visitors must not restart it, a signed-in admin's page load does.
 for pid in $(pgrep -x pocketbase); do [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$work" ] && kill "$pid"; done

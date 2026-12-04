@@ -46,22 +46,6 @@ class Auth
         return isset($response['token']);
     }
 
-    public static function refreshToken()
-    {
-        
-        $token = $_SESSION['auth_token'] ?? $_COOKIE[self::TOKEN_COOKIE] ?? null;
-
-        if ($token) {
-            $client = new PocketBaseClient(self::pocketbaseUrl(), $token);
-            $response = $client->post("/api/collections/_superusers/auth-refresh", ['token' => $token]);
-            if (isset($response['token'])) {
-                self::setAuthCookie($response['token'], true);
-                return true;
-            }
-        }
-        return false;
-    }
-
     public static function setAuthCookie($token, $remember = false)
     {
         $decoded = self::decodeToken($token);
@@ -110,23 +94,6 @@ class Auth
             'samesite' => 'Strict'
         ]);
         session_destroy();
-    }
-
-    public static function getCurrentUser()
-    {
-        $token = $_SESSION['auth_token'] ?? $_COOKIE[self::TOKEN_COOKIE] ?? null;
-
-        if (!$token) {
-            return null;
-        }
-
-        $decoded = self::decodeToken($token);
-        if (!$decoded) {
-            return null;
-        }
-
-        
-        return $decoded['user'] ?? null;
     }
 
     public static function authenticateUser($email, $password)

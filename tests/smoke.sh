@@ -19,6 +19,8 @@ done
 (cd "$root" && php build.php build >/dev/null) || { echo "build failed"; exit 1; }
 cp "$root/build/index.php" "$work/index.php"
 mkdir -p "$work/pocketbase/pb_data"
+# /api/* needs a service account file to exist; the stub never checks it.
+printf '{"email":"simpeda-service@simpeda.local","password":"service-password"}' > "$work/pocketbase/service.json"
 
 export STUB_REVOKED_FILE="$work/revoked"
 export SIMPEDA_VERIFY_INTERVAL=1
@@ -43,9 +45,9 @@ login() {
 }
 
 # --- anonymous access
-check "api without auth is rejected" 401 "$(code "$app/?api=1")"
+check "api without auth is rejected" 401 "$(code "$app/api/session")"
 forged="a.$(printf '{"exp":9999999999}' | base64 -w0 | tr '+/' '-_' | tr -d '=').b"
-check "api with forged cookie is rejected" 401 "$(code -H "Cookie: auth_token=$forged" "$app/?api=1")"
+check "api with forged cookie is rejected" 401 "$(code -H "Cookie: auth_token=$forged" "$app/api/session")"
 check "dashboard page without auth redirects" 302 "$(code "$app/dashboard")"
 check "dashboard (query) without auth redirects" 302 "$(code "$app/?dashboard")"
 check "login page renders" 200 "$(code "$app/login")"
@@ -58,9 +60,11 @@ check "login without CSRF token is rejected" 400 "$(code -b "$jar" -c "$jar" -d 
 check "wrong password is rejected" 401 "$(login "$work/bad" admin@example.com nope)"
 check "wrong password shows an error on the page" yes "$(grep -q 'Invalid email or password' "$work/login.out" && echo yes || echo no)"
 check "login redirects to the dashboard" 302 "$(login "$jar" admin@example.com "$password")"
-check "api works after login" 200 "$(code -b "$jar" "$app/?api=1")"
+check "api works after login" 200 "$(code -b "$jar" "$app/api/session")"
 check "dashboard works after login" 200 "$(code -b "$jar" "$app/dashboard")"
-check "api returns the expected sections" yes "$(curl -s -b "$jar" "$app/?api=1" | php -r '$j=json_decode(stream_get_contents(STDIN),true);echo isset($j["basic"],$j["cpu"],$j["memory"],$j["processes"])?"yes":"no";')"
+check "api session returns a CSRF token" yes "$(curl -s -b "$jar" "$app/api/session" | php -r '$j=json_decode(stream_get_contents(STDIN),true);echo !empty($j["csrf"])?"yes":"no";')"
+check "the removed ?api endpoint no longer serves system info" yes "$(curl -s -b "$jar" "$app/?api=1" | grep -q '"processes"' && echo no || echo yes)"
+check "?api is not a route any more (redirects like /)" 302 "$(code -b "$jar" "$app/?api=1")"
 check "login page redirects when logged in" 302 "$(code -b "$jar" "$app/login")"
 
 # --- remember me
@@ -74,15 +78,15 @@ check "without remember me the auth cookie is a session cookie" no "$(printf '%s
 # --- token revoked in PocketBase: re-verified after the cache interval
 touch "$work/revoked"
 sleep 2
-check "revoked token is rejected after re-verification" 401 "$(code -b "$jar" "$app/?api=1")"
+check "revoked token is rejected after re-verification" 401 "$(code -b "$jar" "$app/api/session")"
 rm -f "$work/revoked"
 
 # --- logout
 check "login again" 302 "$(login "$jar" admin@example.com "$password")"
-check "logout without CSRF token does not log out" 200 "$(code -b "$jar" -c "$jar" -X POST "$app/?logout" >/dev/null; code -b "$jar" "$app/?api=1")"
+check "logout without CSRF token does not log out" 200 "$(code -b "$jar" -c "$jar" -X POST "$app/?logout" >/dev/null; code -b "$jar" "$app/api/session")"
 csrf=$(curl -s -b "$jar" "$app/dashboard" | sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -1)
 check "logout redirects to login" 302 "$(code -b "$jar" -c "$jar" -d "csrf=$csrf" "$app/?logout")"
-check "api is closed after logout" 401 "$(code -b "$jar" "$app/?api=1")"
+check "api is closed after logout" 401 "$(code -b "$jar" "$app/api/session")"
 
 [ $fail -eq 0 ] && echo "smoke tests passed" || { echo "smoke tests FAILED"; tail -20 "$work/app.log"; }
 exit $fail
