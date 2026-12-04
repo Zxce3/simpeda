@@ -490,7 +490,8 @@ function serverForm(s = {}) {
 
 function showToken(name, token) {
     const origin = location.origin;
-    const one = 'curl -fsSL ' + origin + '/install/agent.sh | sudo bash -s -- --token ' + token;
+    const insecure = origin.indexOf('http://') === 0 ? ' --insecure' : '';
+    const one = 'curl -fsSL ' + origin + '/install/agent.sh | sudo bash -s -- --token ' + token + insecure;
     const manual = 'curl -fsSL ' + origin + '/download/agent -o simpeda.php\nphp simpeda.php agent --url=' + origin + ' --token=' + token;
     const unit = '[Unit]\nDescription=SIMPEDA agent\nAfter=network-online.target\n\n[Service]\nExecStart=/usr/bin/php /opt/simpeda/simpeda.php agent --url=' + origin + ' --token=' + token + '\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target';
     modal('Install the agent on ' + name, '<p>This token is shown <b>once</b>. On the server you want to monitor (Linux), run as root:</p><pre><code>' + esc(one) + '</code></pre>'

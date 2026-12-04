@@ -15,6 +15,7 @@ RUN_USER="simpeda"
 UNIT="simpeda-agent"
 SERVICE=1
 DEPS=1
+INSECURE=0
 ACTION="install"
 
 usage() {
@@ -30,6 +31,7 @@ Usage: install.sh --token TOKEN [options]
   --user NAME       user the service runs as (default: simpeda, created if missing)
   --no-service      do not create a systemd service, only install and test
   --no-deps         do not try to install PHP, fail if it is missing
+  --insecure        allow a plain http:// dashboard (the token is then sent in clear text)
   --update          download the latest agent and restart the service
   --uninstall       stop and remove the service and the install folder
   -h, --help        show this help
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
         --user=*) RUN_USER="${1#*=}"; shift ;;
         --no-service) SERVICE=0; shift ;;
         --no-deps) DEPS=0; shift ;;
+        --insecure) INSECURE=1; shift ;;
         --update) ACTION="update"; shift ;;
         --uninstall) ACTION="uninstall"; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -73,6 +76,16 @@ else
     ENV_FILE="$DIR/agent.env"
     UNIT_FILE=""
 fi
+
+# The token and the agent code travel over this connection, so plain http needs an explicit opt-in.
+require_https() {
+    case "$URL" in
+        http://*)
+            [ "$INSECURE" -eq 1 ] || die "the dashboard URL must use https, or the token would be sent in clear text. Use an https:// address, or pass --insecure to allow plain http."
+            warn "using plain http: the token and the agent download are not encrypted"
+            ;;
+    esac
+}
 
 need_root() {
     [ "$(id -u)" -eq 0 ] || die "run this as root (for example with sudo), or add --no-service to install without a system service"
@@ -154,6 +167,7 @@ fi
 # ---- update ------------------------------------------------------------------------------
 if [ "$ACTION" = "update" ]; then
     [ "$SERVICE" -eq 0 ] || need_root
+    require_https
     php_ok || die "PHP 8.2+ with the curl extension is required"
     download_agent
     if [ "$SERVICE" -eq 1 ] && has_systemd; then
@@ -169,6 +183,7 @@ fi
 [ -n "$TOKEN" ] || die "a token is required. Pass --token TOKEN (Settings -> Add server)"
 [[ "$TOKEN" =~ ^[A-Za-z0-9_-]+$ ]] || die "the token looks invalid"
 [ "$(uname -s)" = "Linux" ] || die "the agent only supports Linux"
+require_https
 [ "$SERVICE" -eq 0 ] || need_root
 
 if ! php_ok; then
@@ -252,6 +267,6 @@ Done. The server should show as online on your dashboard within a few seconds.
 
   status:     systemctl status $UNIT
   logs:       journalctl -u $UNIT -f
-  update:     curl -fsSL $URL/install/agent.sh | sudo bash -s -- --update
+  update:     curl -fsSL $URL/install/agent.sh | sudo bash -s -- --update$([ "$INSECURE" -eq 1 ] && echo ' --insecure')
   uninstall:  curl -fsSL $URL/install/agent.sh | sudo bash -s -- --uninstall
 EOF

@@ -101,6 +101,7 @@ Read the script first with `curl -fsSL https://dash.example.com/install/agent.sh
 | `--token TOKEN` | Server token (or set `SIMPEDA_AGENT_TOKEN`) |
 | `--url URL` | Dashboard address (default: the one you downloaded the script from) |
 | `--interval N` | Seconds between reports (default 5) |
+| `--insecure` | Allow a plain `http://` dashboard. Without it the installer requires `https://`, because the token is sent in clear text over http |
 | `--no-service` | Install and test only, no systemd service |
 | `--update` | Download the latest agent and restart the service |
 | `--uninstall` | Remove the service and files |
