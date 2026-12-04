@@ -248,6 +248,9 @@ function runWorker()
     while (true) {
         $now = time();
         try {
+            if (!ensurePocketbaseRunning()) {
+                throw new RuntimeException('PocketBase is not running and could not be started');
+            }
             runDueMonitors();
             if ($now - $lastAlerts >= 10) {
                 evaluateAlerts($breach);

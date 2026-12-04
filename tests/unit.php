@@ -10,7 +10,21 @@ $root = dirname(__DIR__);
 require $root . '/build/index.php';
 
 $GLOBALS['t'] = ['pass' => 0, 'fail' => 0, 'procs' => [], 'dirs' => []];
+// PocketBase stand-ins started by the code under test record their pid in pocketbase/pids.
+function killStartedPocketbases()
+{
+    foreach ($GLOBALS['t']['dirs'] as $dir) {
+        foreach (glob("$dir/pocketbase/pids") ?: [] as $file) {
+            foreach (array_filter(explode("\n", (string) file_get_contents($file))) as $pid) {
+                @posix_kill((int) $pid, 15);
+            }
+            @unlink($file);
+        }
+    }
+}
+
 register_shutdown_function(static function () {
+    killStartedPocketbases();
     foreach ($GLOBALS['t']['procs'] as $proc) {
         @proc_terminate($proc);
     }
@@ -80,6 +94,12 @@ function httpGet($url, array $headers = [])
 // $opts: 'stub' => false leaves PocketBase down (a fake `pocketbase` binary can start it).
 function newEnv(array $opts = [])
 {
+    killStartedPocketbases();
+    foreach ($GLOBALS['t']['procs'] as $i => $proc) { // the previous test's servers
+        @proc_terminate($proc);
+        unset($GLOBALS['t']['procs'][$i]);
+    }
+    waitFor(fn() => !isPortInUse(unitPort()) && !isPortInUse(unitPort() + 1));
     $dir = tempDir();
     $pb = "$dir/pocketbase";
     mkdir("$pb/pb_data", 0700, true);

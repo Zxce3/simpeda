@@ -37,7 +37,6 @@ function handleRequest()
                 sendResponse(['error' => 'Not installed. Run: php index.php install'], 503);
                 return;
             }
-            ensurePocketbaseRunning();
             handleApi($method, $path);
             return;
         }
@@ -89,14 +88,14 @@ function serveAgentInstaller()
     echo str_replace('__URL__', requestBaseUrl(), agentInstallScript());
 }
 
+// Starts PocketBase when it is installed but not answering. Only trusted callers use this: the
+// CLI (worker, migrate) and requests from a signed-in admin, never anonymous visitors.
 function ensurePocketbaseRunning()
 {
-    if (isPocketbaseInstalled() && !isPocketbaseRunning()) {
-        $port = findAvailablePort();
-        if ($port) {
-            startPocketbase($port);
-        }
+    if (!isPocketbaseInstalled()) {
+        return false;
     }
+    return isPocketbaseRunning() || startPocketbase();
 }
 
 function redirect($location)
@@ -110,37 +109,9 @@ function isPocketbaseInstalled()
 }
 function handleGetRequests($path, $query)
 {
-    if (isset($_GET['api'])) {
-        header('Content-Type: application/json');
-        if (!isUserAuthenticated()) {
-            sendResponse(['error' => 'Unauthorized'], 401);
-            exit;
-        }
-        echo json_encode([
-            'basic' => SystemInformation::getBasicInfo(),
-            'cpu' => SystemInformation::getCPUInfo(),
-            'memory' => SystemInformation::getMemoryInfo(),
-            'disk' => SystemInformation::getDiskInfo(),
-            'uptime' => SystemInformation::getUptime(),
-            'load' => SystemInformation::getLoadAverage(),
-            'network' => SystemInformation::getNetworkInfo(),
-            'processes' => SystemInformation::getProcessList(),
-            'swap' => SystemInformation::getSwapInfo(),
-            'users' => SystemInformation::getUserInfo(),
-            'security' => SystemInformation::getSecurityInfo(),
-            'logs' => SystemInformation::getLogInfo(),
-            'temperature' => SystemInformation::getTemperatureInfo(),
-            'timestamp' => date('Y-m-d H:i:s T')
-        ]);
-        exit;
-    }
-
-    // Legacy ?status / ?dashboard / ?login on the root path; other queries (e.g. /server?id=) route normally.
-    if ($path === '/' && in_array($query, ['status', 'dashboard', 'login'], true)) {
+    // Legacy ?dashboard / ?login on the root path; other queries (e.g. /server?id=) route normally.
+    if ($path === '/' && in_array($query, ['dashboard', 'login'], true)) {
         switch ($query) {
-            case 'status':
-                handlePocketbaseStatus();
-                return;
             case 'dashboard':
                 if (!isUserAuthenticated()) {
                     redirect('/login');
@@ -163,19 +134,21 @@ function handleGetRequests($path, $query)
         return;
     }
 
-    ensurePocketbaseRunning();
-
-    if ($path === '/install' && isPocketbaseInstalled() && isPocketbaseRunning()) {
+    if ($path === '/install') {
         redirect('/');
         return;
     }
 
     $page = trim($path, '/');
-    if (in_array($page, ['dashboard', 'server', 'monitors', 'settings'], true) && !isUserAuthenticated()) {
-        redirect('/login');
+    $signedIn = isUserAuthenticated();
+    if (in_array($page, ['dashboard', 'server', 'monitors', 'settings'], true)) {
+        if (!$signedIn) {
+            redirect('/login');
+        }
+        ensurePocketbaseRunning(); // only a signed-in admin can bring PocketBase back from a page load
     }
     if ($page === '') {
-        redirect(isUserAuthenticated() ? '/dashboard' : '/status');
+        redirect($signedIn ? '/dashboard' : '/status');
     }
 
     // web_router() renders the 404 page itself for unknown routes.
@@ -218,31 +191,6 @@ function handlePostRequests($path)
     } else {
         sendResponse(['message' => 'Invalid POST request'], 404);
     }
-}
-
-function handlePocketbaseStatus()
-{
-    if (!file_exists(pocketbaseDataPath())) {
-        sendResponse(['error' => 'Pocketbase is not installed'], 404);
-        return;
-    }
-
-    if (!isPocketbaseRunning()) {
-        $port = findAvailablePort();
-        if (!$port) {
-            sendResponse(['error' => 'No available ports found'], 503);
-            return;
-        }
-
-        startPocketbase($port);
-        sendResponse([
-            'message' => 'Pocketbase was not running. Starting it up...',
-            'port' => $port
-        ], 202);
-        return;
-    }
-
-    sendResponse(['message' => 'Pocketbase is running'], 200);
 }
 
 function isPocketbaseRunning()
@@ -291,20 +239,6 @@ function isPortInUse($port)
     return false;
 }
 
-function findAvailablePort($startPort = null, $maxPort = null)
-{
-    $startPort = $startPort ?? pocketbasePort();
-    $maxPort = $maxPort ?? $startPort + 10;
-    for ($port = $startPort; $port <= $maxPort; $port++) {
-        $connection = @fsockopen('127.0.0.1', $port);
-        if (!$connection) {
-            return $port;
-        }
-        fclose($connection);
-    }
-    return false;
-}
-
 function verifyPocketbaseChecksum($filename, $version)
 {
     $sums = @file_get_contents("https://github.com/pocketbase/pocketbase/releases/download/v{$version}/checksums.txt");
@@ -345,19 +279,7 @@ function installPocketbase($email, $password)
     }
     unlink($filename);
 
-    $command = sprintf(
-        '%s/pocketbase serve --http="127.0.0.1:%d" --dir=%s > %s 2>&1 &',
-        escapeshellarg(pocketbasePath()),
-        pocketbasePort(),
-        escapeshellarg(pocketbaseDataPath()),
-        escapeshellarg(POCKETBASE_LOG)
-    );
-    hideDisplayFromChildren();
-    exec($command);
-    sleep(5);
-
-    if (!isPocketbaseRunning()) {
-        error_log('Failed to start Pocketbase during installation');
+    if (!startPocketbase()) {
         throw new RuntimeException('Failed to start Pocketbase during installation');
     }
 
@@ -387,22 +309,48 @@ function hideDisplayFromChildren()
     putenv('WAYLAND_DISPLAY');
 }
 
-function startPocketbase($port)
+// Starts PocketBase on the configured port (SIMPEDA_PB_PORT) and waits until it answers. A lock
+// file makes concurrent callers wait for the first one instead of starting a second copy.
+// Returns false when it cannot start, for example because another program holds the port.
+function startPocketbase()
 {
-    $command = sprintf(
-        'nohup %s/pocketbase serve --http="127.0.0.1:%d" --dir=%s > %s 2>&1 &',
-        escapeshellarg(pocketbasePath()),
-        (int) $port,
-        escapeshellarg(pocketbaseDataPath()),
-        escapeshellarg(POCKETBASE_LOG)
-    );
-    hideDisplayFromChildren();
-    exec($command);
-    sleep(5);
-
-    if (!isPocketbaseRunning()) {
-        error_log('Failed to start Pocketbase on port ' . $port);
-        sendResponse(['error' => 'Failed to start Pocketbase'], 500);
+    $port = pocketbasePort();
+    $lock = @fopen(pocketbasePath() . '/start.lock', 'c');
+    if (!$lock) {
+        error_log('Cannot create ' . pocketbasePath() . '/start.lock');
+        return false;
+    }
+    try {
+        if (!flock($lock, LOCK_EX)) {
+            return false;
+        }
+        if (isPocketbaseRunning()) {
+            return true; // another process started it while we waited for the lock
+        }
+        if (isPortInUse($port)) {
+            error_log("Port $port is in use by another program; not starting PocketBase. Set SIMPEDA_PB_PORT to a free port.");
+            return false;
+        }
+        $command = sprintf(
+            'nohup %s/pocketbase serve --http="127.0.0.1:%d" --dir=%s > %s 2>&1 &',
+            escapeshellarg(pocketbasePath()),
+            $port,
+            escapeshellarg(pocketbaseDataPath()),
+            escapeshellarg(POCKETBASE_LOG)
+        );
+        hideDisplayFromChildren();
+        exec($command);
+        for ($i = 0; $i < 100; $i++) { // up to 20 seconds
+            if (isPocketbaseRunning()) {
+                return true;
+            }
+            usleep(200000);
+        }
+        error_log("PocketBase did not answer on port $port");
+        return false;
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
     }
 }
 

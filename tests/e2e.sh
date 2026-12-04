@@ -82,14 +82,15 @@ check "dashboard renders when logged in" 200 "$(code -b "$jar" "$app/dashboard")
 check "dashboard redirects when logged out" 302 "$(code "$app/dashboard")"
 check "forged cookie is rejected" 401 "$(code -H 'Cookie: auth_token=a.eyJleHAiOjk5OTk5OTk5OTl9.b' "$app/?api=1")"
 
-# PocketBase is stopped: the app must restart it on demand.
+# PocketBase is stopped: anonymous visitors must not restart it, a signed-in admin's page load does.
 for pid in $(pgrep -x pocketbase); do [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$work" ] && kill "$pid"; done
 port_closed() { ! (exec 3<>/dev/tcp/127.0.0.1/$PB_PORT) 2>/dev/null; }
 wait_for 15 port_closed
-check "status endpoint restarts PocketBase" 202 "$(code "$app/?status")"
-sleep 6
+code "$app/login" >/dev/null; code "$app/status" >/dev/null; code "$app/api/public" >/dev/null
+sleep 1
+check "anonymous requests do not start PocketBase" yes "$(port_closed && echo yes || echo no)"
+check "a signed-in page load starts PocketBase again" 200 "$(code -b "$jar" "$app/dashboard")"
 check "PocketBase is healthy again" 200 "$(code "$pb/api/health")"
-check "status reports running" 200 "$(code "$app/?status")"
 
 # --- multi-server features -----------------------------------------------------------
 csrf_api=$(curl -s -b "$jar" "$app/api/session" | json '$j["csrf"] ?? ""')

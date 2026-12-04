@@ -256,7 +256,9 @@ function handleApi($method, $path)
             return true;
         }
 
-        if (!isUserAuthenticated()) {
+        if (isUserAuthenticated()) {
+            ensurePocketbaseRunning();
+        } else {
             sendResponse(['error' => 'Unauthorized'], 401);
             return true;
         }
