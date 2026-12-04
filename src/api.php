@@ -532,9 +532,12 @@ function runCli(array $argv)
     }
 }
 
-if (PHP_SAPI === 'cli') {
-    exit(runCli($argv ?? []));
+// tests/unit.php defines SIMPEDA_TESTING to load the built file without running it.
+if (!defined('SIMPEDA_TESTING')) {
+    if (PHP_SAPI === 'cli') {
+        exit(runCli($argv ?? []));
+    }
+    handleRequest();
 }
-handleRequest();
 
 ?>

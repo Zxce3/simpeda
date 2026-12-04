@@ -5,6 +5,12 @@ class Store
 {
     private static $client = null;
 
+    // Drops the cached client so the next call signs in again.
+    public static function forget()
+    {
+        self::$client = null;
+    }
+
     private static function client()
     {
         if (self::$client === null) {

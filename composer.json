@@ -18,7 +18,7 @@
         "lint": "git ls-files '*.php' | xargs -n1 php -l > /dev/null",
         "analyse": "phpstan analyse --memory-limit=512M",
         "build": "php build.php build",
-        "test": "tests/smoke.sh",
+        "test": ["tests/smoke.sh", "php tests/unit.php"],
         "test:e2e": "tests/e2e.sh",
         "check": ["@lint", "@analyse", "@build", "@test"]
     },
