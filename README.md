@@ -157,6 +157,7 @@ Set as environment variables.
 | `SIMPEDA_RETENTION_DAYS` | `7` | Days of history kept (1 to 90) |
 | `SIMPEDA_PB_PORT` | `8090` | Port PocketBase listens on (127.0.0.1). Change it if 8090 is taken |
 | `SIMPEDA_POCKETBASE_URL` | `http://127.0.0.1:<port>` | PocketBase address, if it runs elsewhere |
+| `SIMPEDA_STATUS_CACHE_TTL` | `10` | Seconds the public status page is cached (0 turns it off) |
 | `SIMPEDA_VERIFY_INTERVAL` | `300` | Seconds a login is trusted before PocketBase re-checks it |
 | `SIMPEDA_AGENT_TOKEN` | – | Agent token, instead of `--token` |
 | `SIMPEDA_URL` | – | Dashboard address for the agent, instead of `--url` |

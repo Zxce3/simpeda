@@ -125,6 +125,7 @@ function settingsView()
 
 function saveSettings(array $in)
 {
+    clearPublicStatusCache();
     if (isset($in['site_title'])) {
         Store::setSetting('site_title', mb_substr(trim((string) $in['site_title']), 0, 80) ?: 'Server Status');
     }
@@ -210,7 +211,48 @@ function validateMonitorInput(array $in, array $current = [])
     ];
 }
 
+// Seconds a built public status is reused (SIMPEDA_STATUS_CACHE_TTL, 0 turns the cache off).
+function publicStatusCacheTtl()
+{
+    $value = getenv('SIMPEDA_STATUS_CACHE_TTL');
+    return $value !== false && ctype_digit($value) ? min((int) $value, 300) : 10;
+}
+
+function publicStatusCacheFile()
+{
+    return pocketbasePath() . '/status.cache';
+}
+
+function clearPublicStatusCache()
+{
+    @unlink(publicStatusCacheFile());
+}
+
+// The public page is open to everyone, so it is built at most once per TTL instead of per visit.
+// Only an enabled page is cached; changes made in the admin UI clear the cache right away.
 function publicStatus()
+{
+    $ttl = publicStatusCacheTtl();
+    $file = publicStatusCacheFile();
+    if ($ttl > 0 && ($age = @filemtime($file)) !== false && time() - $age < $ttl) {
+        $cached = json_decode((string) @file_get_contents($file), true);
+        if (is_array($cached)) {
+            return $cached;
+        }
+    }
+    $status = buildPublicStatus();
+    if ($status === null) {
+        clearPublicStatusCache();
+    } elseif ($ttl > 0) {
+        $tmp = $file . '.' . bin2hex(random_bytes(4)) . '.tmp';
+        if (@file_put_contents($tmp, json_encode($status)) === false || !@rename($tmp, $file)) {
+            @unlink($tmp);
+        }
+    }
+    return $status;
+}
+
+function buildPublicStatus()
 {
     if (!Store::setting('public_status', false)) {
         return null;
@@ -360,6 +402,9 @@ function handleApi($method, $path)
 
             default:
                 sendResponse(['error' => 'Not found'], 404);
+        }
+        if ($method !== 'GET') {
+            clearPublicStatusCache(); // servers, monitors or settings may have changed what is public
         }
     } catch (InvalidArgumentException $e) {
         sendResponse(['error' => $e->getMessage()], 400);
